@@ -36,8 +36,13 @@ INSTRUCTIONS_PLAIN = """2. Every answer must cite the passages it rests on with 
 ICONS = {"plan": "🧭", "retrieve": "🔎", "facts": "📊", "look": "👁️", "reason": "🤔", "answer": "✍️"}
 
 
-def instructions(arm: str) -> str:
-    return INSTRUCTIONS_COMMON + (INSTRUCTIONS_TOOLS if ARMS[arm].has_tools else INSTRUCTIONS_PLAIN)
+def instructions(arm: str, graph: bool | None = None) -> str:
+    """`graph`: whether explore_graph is among the agent's tools (default: GRAPH_BACKEND is on). The instruction
+    to call it is given only together with the tool."""
+    text = INSTRUCTIONS_COMMON + (INSTRUCTIONS_TOOLS if ARMS[arm].has_tools else INSTRUCTIONS_PLAIN)
+    if ARMS[arm].has_tools and (settings.graph_on if graph is None else graph):
+        text += "6. " + tools.GRAPH_INSTRUCTION + "\n"
+    return text
 
 
 # ----------------------------------------------------------------------------- project, connection, agent
@@ -94,6 +99,9 @@ def create_agent(arm: str):
             FunctionTool(name=tools.FIGURE_TOOL, description=tools.FIGURE_DESCRIPTION,
                          parameters=tools.FIGURE_PARAMETERS, strict=True),
         ]
+        if settings.graph_on:  # GRAPH_BACKEND set when the agent is created; re-run `agents` after changing it
+            agent_tools.append(FunctionTool(name=tools.GRAPH_TOOL, description=tools.GRAPH_DESCRIPTION,
+                                            parameters=tools.GRAPH_PARAMETERS, strict=True))
     agent = project_client().agents.create_version(
         agent_name=n.agent,
         definition=PromptAgentDefinition(model=settings.answer_model, instructions=instructions(arm),
@@ -229,6 +237,9 @@ def record_round(ans: Answer, r, rnd: int, seconds: float) -> bool:
             if getattr(item, "name", "") == tools.FIGURE_TOOL:
                 ans.steps.append(Step("reason", f"Agent decided the picture matters: {a.get('chunk_id')}",
                                       f"Will ask the vision model: {a.get('question')}"))
+            elif getattr(item, "name", "") == tools.GRAPH_TOOL:
+                ans.steps.append(Step("reason", "Agent asked the graph which reports are linked",
+                                      ", ".join(f"{k}={v}" for k, v in a.items() if v)))
             else:
                 ans.steps.append(Step("reason", "Agent asked for exact values",
                                       ", ".join(f"{k}={v}" for k, v in a.items() if v)))
@@ -285,13 +296,28 @@ def finish(ans: Answer, final) -> None:
 
 # ----------------------------------------------------------------------------- tool execution
 
-def run_tool(ans: Answer, store: Store, name: str, args: dict, use_tools: bool) -> str:
+def run_tool(ans: Answer, store: Store, name: str, args: dict, use_tools: bool, principals=None) -> str:
+    """`principals`: the caller's identity, for the tools that apply access control (default PRINCIPALS)."""
     """Execute one function call on our side and record it on the answer. Returns the text handed back."""
     t0 = time.perf_counter()
     if not use_tools:
         ans.steps.append(Step("look" if name == tools.FIGURE_TOOL else "facts",
                               f"{name} is switched off for this question", json.dumps(args)))
         return f"{name} is disabled for this question; answer from the text of the passages."
+    if name == tools.GRAPH_TOOL:
+        from .. import acl as access
+        from ..graph import graph_or_error, query
+
+        g, err = graph_or_error()
+        res = (query.explore(g, args.get("entity"), args.get("relation"), args.get("doc_id"),
+                             access.caller_principals(principals))
+               if g is not None else {"matched": [], "reports": [], "same_figure": [], "note": err or "the graph is off"})
+        secs = time.perf_counter() - t0
+        ans.tools_s += secs
+        ans.steps.append(tools.graph_step(args, res, secs))
+        ans.tool_calls.append({"tool": name, "args": args, "result": f"{len(res['reports'])} reports, "
+                               f"{len(res['same_figure'])} figure links", "seconds": secs})
+        return tools.graph_tool_output(ans, res)
     if name == tools.FACTS_TOOL:
         res = tools.lookup_facts(store, args.get("doc_id"), args.get("figure"), args.get("series"), args.get("x"),
                                  args.get("query"), args.get("figure_id"), args.get("caption"))
@@ -340,10 +366,15 @@ def run_tool(ans: Answer, store: Store, name: str, args: dict, use_tools: bool) 
 class Chat:
     """One conversation with one arm's agent; follow-up questions keep their context."""
 
-    def __init__(self, arm: str, store: Store | None = None) -> None:
+    def __init__(self, arm: str, store: Store | None = None, principals=None) -> None:
+        """`principals`: the caller's identity. The knowledge base (MCP) cannot filter by it, but explore_graph
+        runs here and does (default PRINCIPALS from .env)."""
+        from .. import acl as access
+
         if arm not in ARMS:
             raise ValueError(f"unknown arm {arm!r}")
         self.arm = arm
+        self.principals = access.caller_principals(principals)
         self.names = settings.names(arm)
         self.store = store or open_store()
         self.client = project_client().get_openai_client(agent_name=self.names.agent)
@@ -371,7 +402,7 @@ class Chat:
                 except (TypeError, ValueError):
                     args = {}
                 outputs.append({"type": "function_call_output", "call_id": call.call_id,
-                                "output": run_tool(ans, self.store, call.name, args, use_tools)})
+                                "output": run_tool(ans, self.store, call.name, args, use_tools, self.principals)})
             payload, forced = outputs, None
         ans.total_s = time.perf_counter() - start
         finish(ans, final)

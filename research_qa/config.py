@@ -155,6 +155,15 @@ class Settings:
     # empty means anonymous, which sees public documents only (see research_qa/acl.py)
     principals: tuple[str, ...] = tuple(p.strip() for p in _env("PRINCIPALS").split(",") if p.strip())
 
+    # --- the corpus graph (research_qa/graph): none | memory | neo4j; derived from graph/<doc>.json, rebuilt by `index`
+    graph_backend: str = _env("GRAPH_BACKEND", "none").lower()
+    neo4j_uri: str = _env("NEO4J_URI", "bolt://localhost:7687")
+    neo4j_user: str = _env("NEO4J_USER", "neo4j")
+    neo4j_password: str = _env("NEO4J_PASSWORD")
+    neo4j_database: str = _env("NEO4J_DATABASE", "neo4j")
+    graph_expand_max: int = int(_env("GRAPH_EXPAND_MAX", "6"))          # single-pass: extra passages in total
+    graph_expand_per_doc: int = int(_env("GRAPH_EXPAND_PER_DOC", "3"))  # ... and per linked report
+
     # --- Azure AI Search and Foundry project
     search_endpoint: str = _env("AZURE_SEARCH_ENDPOINT").rstrip("/")
     search_openai_endpoint: str = _env("AZURE_SEARCH_OPENAI_ENDPOINT") or _openai_host(_env("AZURE_OPENAI_ENDPOINT"))
@@ -186,7 +195,14 @@ class Settings:
                 "metadata_context": self.retrieval_metadata_context,
                 "rerank_candidates": self.rerank_candidates if self.reranker != "none" else None,
                 "rerank_model": self.rerank_model if self.reranker != "none" else None,
-                "single_pass_images": self.single_pass_images_max if self.single_pass_images else False}
+                "single_pass_images": self.single_pass_images_max if self.single_pass_images else False,
+                "graph": self.graph_backend if self.graph_on else False,
+                "graph_expand_max": self.graph_expand_max if self.graph_on else None,
+                "graph_expand_per_doc": self.graph_expand_per_doc if self.graph_on else None}
+
+    @property
+    def graph_on(self) -> bool:
+        return self.graph_backend not in ("", "none", "off", "0", "false")
 
     @property
     def store_is_local(self) -> bool:

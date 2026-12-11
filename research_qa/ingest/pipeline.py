@@ -141,7 +141,15 @@ def ingest_one(doc_id: str, store: Store, vision: str = "auto", sha: str | None 
     store.put(f"{MARKDOWN}/{doc_id}.md", markdown, "text/markdown")
     store.put_json(f"{FACTS}/{doc_id}.json", [f.to_dict() for f in facts])
     store.put_jsonl(f"{CHUNKS}/{doc_id}.jsonl", (c.to_dict() for c in chunks))
-    return _manifest_entry(conv, descriptions, chunks, facts, time.perf_counter() - t0, raw_sha=sha)
+    # graph fragment: this report's metadata, entities, figures and passages; `index` loads it into the graph backend
+    from ..graph.fragment import build_fragment
+    from ..storage import graph_key
+
+    fragment = build_fragment(doc_id, conv.doc.get("metadata", {}), chunks, facts, raw_sha=sha)
+    store.put_json(graph_key(doc_id), fragment)
+    entry = _manifest_entry(conv, descriptions, chunks, facts, time.perf_counter() - t0, raw_sha=sha)
+    entry.warnings.extend(fragment["warnings"])
+    return entry
 
 
 def ingest(doc_ids: list[str] | None, store: Store, vision: str = "auto", force: bool = False) -> list[ReportManifest]:

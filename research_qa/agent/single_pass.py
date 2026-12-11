@@ -166,6 +166,16 @@ def ask_single_pass(question: str, arm: str, max_docs: int | None = None, princi
     ans.steps.append(Step("retrieve", f"Knowledge base {n.knowledge_base}: {len(ans.passages)} passages",
                           "One retrieval, hybrid search with semantic reranking.", items=list(ans.queries),
                           seconds=ans.retrieval_s))
+    if ARMS[arm].has_tools:  # the corpus graph: passages from reports the question links to (GRAPH_BACKEND)
+        from .. import acl as access
+        from . import tools as graph_tools
+
+        caller = access.caller_principals(principals)
+
+        def fetch(doc_id: str, k: int) -> list[Passage]:
+            return passages_from_retrieve(retrieve(arm, question, k, doc_id=doc_id, principals=caller), arm)[0][:k]
+
+        graph_tools.expand_answer(ans, question, caller, fetch, settings.graph_expand_max, settings.graph_expand_per_doc)
 
     sources = "\n\n".join(f"[{p.rank}] ({p.doc_id or p.source_file}{', ' + p.kind if p.kind else ''})\n{p.text}"
                           for p in ans.passages) or "(no passages)"

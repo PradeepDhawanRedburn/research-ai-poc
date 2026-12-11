@@ -1,0 +1,219 @@
+# Golden questions about the reports themselves and across editions, v0.1, 8 December 2026.
+#
+# Added to test the knowledge graph (specs/001-add-graph-database): questions the graph should help with and
+# retrieval alone may not. Types missing from questions.yaml: wrong_edition_trap (an edition named only as
+# "latest" / "earlier"), temporal_change (a change between editions), analyst_view (rating and target by analyst),
+# metadata_filter (reports selected by metadata), multi_doc_aggregate (counts and lists over the collection).
+#
+# Expected answers come from each report's metadata (front matter of the Markdown+: title, published date,
+# analysts, company, ticker, rating, target price, sector) and from answers already verified in questions.yaml
+# (MM04-01, MM04-02, MM04-04, MM07-01, MM07-03, MM07-05, MM07-06, MMX-04, MMX-05, MMX-07). Evidence strings are
+# the same ones those questions use or appear in the front matter; `python -m research_qa retention` checks them.
+# Fields as in questions.yaml. Not yet reviewed by an analyst: source_of_truth is extractor_output.
+#
+# Counts: 24 questions; wrong_edition_trap 6, temporal_change 3, analyst_view 4, metadata_filter 5,
+# multi_doc_aggregate 6.
+
+# ---------------------------------------------------------------- wrong_edition_trap
+- id: GR-01
+  doc: RA01734
+  docs: [RA01220, RA01734]
+  type: wrong_edition_trap
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "What does the latest edition of The Money Map expect the ECB to do at its next meeting?"
+  answer: "Keep the Deposit rate at 2.0% at the 24 July meeting (the latest edition is July 2025, RA01734)."
+  evidence: ["keep the Deposit rate at 2.0%"]
+- id: GR-02
+  doc: RA01220
+  docs: [RA01220, RA01734]
+  type: wrong_edition_trap
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "In the earlier of the two Money Map editions, what did the authors expect the ECB to do at its next meeting?"
+  answer: "The earlier edition is April 2025 (RA01220): cut the Deposit rate by 25bp to 2.0% at the 5 June meeting."
+  evidence: ["cut the Deposit rate by 25bp to 2.0%"]
+- id: GR-03
+  doc: RA01734
+  docs: [RA01220, RA01734]
+  type: wrong_edition_trap
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "What was UK CPI inflation according to the most recent Money Map?"
+  answer: "3.6% in June 2025 (July 2025 edition, the most recent)."
+  evidence: ["CPI at 3.6% in June"]
+- id: GR-04
+  doc: RA01734
+  docs: [RA01220, RA01734]
+  type: wrong_edition_trap
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "What does the most recent Money Map expect the Fed to do at its next meeting?"
+  answer: "Keep the Federal Funds rate on hold at 4.25-4.5% at the 29-30 July meeting (July 2025 edition)."
+  evidence: ["on hold at 4.25-4.5%"]
+- id: GR-05
+  doc: RA01734
+  docs: [RA01220, RA01734]
+  type: wrong_edition_trap
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "What is the latest Atlanta Fed wage tracker reading in the newest edition of The Money Map?"
+  answer: "4.2% for June 2025 (Fig 14 of the July 2025 edition)."
+  evidence: ["2025-06-15: 4.2"]
+- id: GR-06
+  doc: RA01220
+  docs: [RA01220, RA01734]
+  type: wrong_edition_trap
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "In the Money Map edition published before the July 2025 one, what was the year-end 2025 US CPI estimate?"
+  answer: "5% (April 2025 edition)."
+  evidence: ["Y/E estimate of 5% CPI"]
+
+# ---------------------------------------------------------------- temporal_change
+- id: GR-07
+  doc: RA01220
+  docs: [RA01220, RA01734]
+  type: temporal_change
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "Between the two Money Map editions, did UK CPI inflation rise or fall, and by how much?"
+  answer: "It rose by 1.0 percentage point: 2.6% in March 2025 (April edition) to 3.6% in June 2025 (July edition)."
+  evidence: ["CPI (2.6% in March)", "CPI at 3.6% in June"]
+- id: GR-08
+  doc: RA01734
+  docs: [RA01220, RA01734]
+  type: temporal_change
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "Did the Atlanta Fed wage tracker rise or fall between the April and July 2025 Money Maps?"
+  answer: "It eased slightly: approximately 4.3% for March 2025 (April edition, read from the drawing) to 4.2% for June 2025 (July edition)."
+  evidence: ["2025-06-15: 4.2", "2025-03: 4.3"]
+- id: GR-09
+  doc: RA01220
+  docs: [RA01220, RA01734]
+  type: temporal_change
+  source_of_truth: extractor_output
+  group: money-map-editions
+  question: "By how much did the ECB Deposit rate fall between the decision reported in the earlier Money Map and the one reported in the later Money Map?"
+  answer: "By 25bp: from 2.25% after the 17 April 2025 cut (April edition) to 2.0% after the June 2025 cut (July edition)."
+  evidence: ["cut the Deposit rate by 25bp to 2.25%", "cut the Deposit rate by 25bp to 2.0%"]
+
+# ---------------------------------------------------------------- analyst_view
+- id: GR-10
+  doc: RA02283
+  type: analyst_view
+  source_of_truth: extractor_output
+  question: "What rating and target price does Andrew Tam have on Evolution?"
+  answer: "Sell, with a target price of SEK610."
+  evidence: ["Andrew Tam", "SEK610"]
+- id: GR-11
+  doc: RA02752
+  type: analyst_view
+  source_of_truth: extractor_output
+  question: "What is Charlie Higgs's recommendation on Coca-Cola Europacific Partners, and what is his target price?"
+  answer: "Buy, with a target price of USD102."
+  evidence: ["Charlie Higgs", "USD102"]
+- id: GR-12
+  doc: RA02283
+  type: analyst_view
+  source_of_truth: extractor_output
+  question: "Which analyst covers Evolution, and is the recommendation positive or negative?"
+  answer: "Andrew Tam; negative, a Sell rating."
+  evidence: ["Andrew Tam", "Evolution AB"]
+- id: GR-13
+  doc: RA01220
+  docs: [RA01220, RA01734]
+  type: analyst_view
+  source_of_truth: extractor_output
+  question: "Which reports in the collection did Melissa Davies and Michael Taylor write?"
+  answer: "Both editions of The Money Map: April 2025 (RA01220) and July 2025 (RA01734)."
+  evidence: ["Melissa Davies", "Michael Taylor"]
+
+# ---------------------------------------------------------------- metadata_filter
+- id: GR-14
+  doc: RA02283
+  type: metadata_filter
+  source_of_truth: extractor_output
+  question: "Which report in the collection carries a Sell rating?"
+  answer: "Winter of Discontent (RA02283), on Evolution AB."
+  evidence: ["Winter of Discontent", "Evolution AB"]
+- id: GR-15
+  doc: RA02752
+  type: metadata_filter
+  source_of_truth: extractor_output
+  question: "Which report covers the Consumer: Beverages sector?"
+  answer: "Pop Britain - Site Visit (RA02752), on Coca-Cola Europacific Partners."
+  evidence: ["Pop Britain", "Consumer: Beverages"]
+- id: GR-16
+  doc: RA02283
+  docs: [RA02283, RA02752]
+  type: metadata_filter
+  source_of_truth: extractor_output
+  question: "Which reports were published after September 2025?"
+  answer: "Winter of Discontent (20 October 2025) and Pop Britain - Site Visit (21 November 2025)."
+  evidence: ["Winter of Discontent", "Pop Britain"]
+- id: GR-17
+  doc: RA02752
+  type: metadata_filter
+  source_of_truth: extractor_output
+  question: "Which report did Charlie Higgs write?"
+  answer: "Pop Britain - Site Visit (RA02752)."
+  evidence: ["Charlie Higgs", "Pop Britain"]
+- id: GR-18
+  doc: RA02752
+  type: metadata_filter
+  source_of_truth: extractor_output
+  question: "Which reports in the collection have a Buy rating, and on which companies?"
+  answer: "Only Pop Britain - Site Visit, on Coca-Cola Europacific Partners."
+  evidence: ["Pop Britain", "USD102"]
+
+# ---------------------------------------------------------------- multi_doc_aggregate
+- id: GR-19
+  doc: RA01220
+  docs: [RA01220, RA01734, RA02283, RA02752]
+  type: multi_doc_aggregate
+  source_of_truth: extractor_output
+  question: "How many reports are in the collection, and how many of them are editions of The Money Map?"
+  answer: "Four reports; two of them are Money Map editions (April 2025 and July 2025)."
+  evidence: ["The Money Map April 2025", "The Money Map July 2025", "Winter of Discontent", "Pop Britain"]
+- id: GR-20
+  doc: RA01220
+  docs: [RA01220, RA01734, RA02283, RA02752]
+  type: multi_doc_aggregate
+  source_of_truth: extractor_output
+  question: "List the analysts who wrote the reports in the collection."
+  answer: "Melissa Davies and Michael Taylor (The Money Map), Andrew Tam (Winter of Discontent) and Charlie Higgs (Pop Britain - Site Visit)."
+  evidence: ["Melissa Davies", "Michael Taylor", "Andrew Tam", "Charlie Higgs"]
+- id: GR-21
+  doc: RA02283
+  docs: [RA02283, RA02752]
+  type: multi_doc_aggregate
+  source_of_truth: extractor_output
+  question: "List the company reports in the collection with their ratings and target prices."
+  answer: "Winter of Discontent on Evolution AB: Sell, target SEK610; Pop Britain - Site Visit on Coca-Cola Europacific Partners: Buy, target USD102."
+  evidence: ["SEK610", "USD102"]
+- id: GR-22
+  doc: RA02752
+  docs: [RA01220, RA01734, RA02283, RA02752]
+  type: multi_doc_aggregate
+  source_of_truth: extractor_output
+  question: "Which is the most recently published report in the collection, and who wrote it?"
+  answer: "Pop Britain - Site Visit (21 November 2025), by Charlie Higgs."
+  evidence: ["Pop Britain", "Charlie Higgs"]
+- id: GR-23
+  doc: RA01220
+  docs: [RA01220, RA01734, RA02283, RA02752]
+  type: multi_doc_aggregate
+  source_of_truth: extractor_output
+  question: "Which sectors do the reports in the collection cover?"
+  answer: "Economics (both Money Map editions), BLT: Transport & Leisure (Winter of Discontent) and Consumer: Beverages (Pop Britain - Site Visit)."
+  evidence: ["Economics", "BLT: Transport & Leisure", "Consumer: Beverages"]
+- id: GR-24
+  doc: RA01220
+  docs: [RA01220, RA01734]
+  type: multi_doc_aggregate
+  source_of_truth: extractor_output
+  question: "How many editions of The Money Map are there, and when was each published?"
+  answer: "Two: April 2025, published 30 April 2025, and July 2025, published 23 July 2025."
+  evidence: ["30 April 2025", "23 July 2025"]

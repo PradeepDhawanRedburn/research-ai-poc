@@ -26,6 +26,7 @@ FACTS = "facts"
 CHUNKS = "chunks"
 DESCRIPTIONS = "descriptions"
 EVAL = "eval"
+GRAPH = "graph"                 # graph/<doc>.json: per-report graph fragment, loaded into the graph backend by `index`
 MANIFEST = "manifest.json"
 
 
@@ -222,3 +223,7 @@ def sha16(data: bytes) -> str:
 
 def asset_key(doc_id: str, sha: str) -> str:
     return f"{ASSETS}/{doc_id}/{sha}.png"
+
+
+def graph_key(doc_id: str) -> str:
+    return f"{GRAPH}/{doc_id}.json"

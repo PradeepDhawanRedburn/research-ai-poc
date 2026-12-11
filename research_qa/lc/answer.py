@@ -28,9 +28,10 @@ SEARCH_DESCRIPTION = ("Search the research reports. Returns numbered passages: t
 CITE_RE = re.compile(r"\[(\d+)\]")
 
 
-def instructions(arm: str) -> str:
-    """The Foundry agent's instructions, with the knowledge base and the annotation markers replaced."""
-    text = foundry_instructions(arm)
+def instructions(arm: str, graph: bool | None = None) -> str:
+    """The Foundry agent's instructions, with the knowledge base and the annotation markers replaced. `graph`:
+    whether explore_graph is bound for this turn (see foundry.instructions)."""
+    text = foundry_instructions(arm, graph)
     text = text.replace("Always call the knowledge base (knowledge_base_retrieve) first.",
                         f"Always call {SEARCH_TOOL} first; call it again with a different query or doc_id when the "
                         "first results do not hold the answer.")
@@ -85,6 +86,23 @@ def _shaped_by(info: dict | None) -> str:
     return (" " + "; ".join(bits) + ".") if bits else ""
 
 
+def _graph():
+    """(graph or None, error): the corpus graph when GRAPH_BACKEND is on and reachable."""
+    from ..graph import graph_or_error
+
+    return graph_or_error()
+
+
+def _graph_expand(ans: Answer, arm: str, question: str, principals) -> None:
+    """Single-pass: add passages from reports the question links to through the graph (Markdown+ only)."""
+    caller = access.caller_principals(principals)
+
+    def fetch(doc_id: str, k: int) -> list[Passage]:
+        return [to_passage(c, 0) for c in _retrieve(arm, question, k, doc_id=doc_id, principals=caller)]
+
+    tools.expand_answer(ans, question, caller, fetch, settings.graph_expand_max, settings.graph_expand_per_doc)
+
+
 # ----------------------------------------------------------------------------- single-pass
 
 def stream_answer(model, messages, on_token=None, t_start: float | None = None) -> tuple[str, object, float]:
@@ -132,6 +150,8 @@ def ask_single_pass(question: str, arm: str, max_docs: int | None = None, princi
                           "One hybrid retrieval: vector search and BM25 in parallel over the same chunks, fused by "
                           "reciprocal rank." + _shaped_by(info),
                           items=[question], seconds=ans.retrieval_s))
+    if ARMS[arm].has_tools:
+        _graph_expand(ans, arm, question, principals)
     prompt = f"Passages:\n{numbered(ans.passages)}\n\nQuestion: {question}"
     system, content = ANSWER_SYSTEM, prompt
     if settings.single_pass_images and ARMS[arm].has_tools and ans.passages:
@@ -166,8 +186,9 @@ def ask_single_pass(question: str, arm: str, max_docs: int | None = None, princi
 
 # ----------------------------------------------------------------------------- agent
 
-def _tool_specs(arm: str) -> list[dict]:
-    """OpenAI-style tool definitions; bound with bind_tools, which accepts this form."""
+def _tool_specs(arm: str, graph: bool | None = None) -> list[dict]:
+    """OpenAI-style tool definitions; bound with bind_tools, which accepts this form. `graph`: include
+    explore_graph (default: when the graph is on and reachable)."""
     specs = [{"type": "function", "function": {
         "name": SEARCH_TOOL, "description": SEARCH_DESCRIPTION,
         "parameters": {"type": "object",
@@ -180,6 +201,10 @@ def _tool_specs(arm: str) -> list[dict]:
         specs.append({"type": "function", "function": {"name": tools.FIGURE_TOOL,
                                                        "description": tools.FIGURE_DESCRIPTION,
                                                        "parameters": tools.FIGURE_PARAMETERS}})
+        if (_graph()[0] is not None) if graph is None else graph:
+            specs.append({"type": "function", "function": {"name": tools.GRAPH_TOOL,
+                                                           "description": tools.GRAPH_DESCRIPTION,
+                                                           "parameters": tools.GRAPH_PARAMETERS}})
     return specs
 
 
@@ -214,10 +239,11 @@ class Chat:
         store = self.store or (open_store() if ARMS[self.arm].has_tools else None)
         ans = Answer(arm=self.arm, mode="agentic", question=question, text="", model=settings.answer_model,
                      store=collection_name(self.arm))
-        specs = _tool_specs(self.arm)
+        graph = use_tools and ARMS[self.arm].has_tools and _graph()[0] is not None  # tool and instruction agree
+        specs = _tool_specs(self.arm, graph)
         if not use_tools:
             specs = specs[:1]
-        messages = [SystemMessage(instructions(self.arm))] + self.history + [HumanMessage(question)]
+        messages = [SystemMessage(instructions(self.arm, graph))] + self.history + [HumanMessage(question)]
         start = time.perf_counter()
         final = None
         for rnd in range(1, MAX_ROUNDS + 1):
@@ -288,6 +314,19 @@ class Chat:
             ans.steps.append(Step("look" if name == tools.FIGURE_TOOL else "facts",
                                   f"{name} is not available for this question", json.dumps(args)))
             return f"{name} is not available; answer from the text of the passages."
+        if name == tools.GRAPH_TOOL:
+            from ..graph import query
+
+            g, err = _graph()
+            res = (query.explore(g, args.get("entity"), args.get("relation"), args.get("doc_id"), self.principals)
+                   if g is not None else {"matched": [], "reports": [], "same_figure": [],
+                                          "note": err or "the graph is off"})
+            secs = time.perf_counter() - t0
+            ans.tools_s += secs
+            ans.steps.append(tools.graph_step(args, res, secs))
+            ans.tool_calls.append({"tool": name, "args": args, "result": f"{len(res['reports'])} reports, "
+                                   f"{len(res['same_figure'])} figure links", "seconds": secs})
+            return tools.graph_tool_output(ans, res)
         if name == tools.FACTS_TOOL:
             res = tools.lookup_facts(store, args.get("doc_id"), args.get("figure"), args.get("series"),
                                      args.get("x"), args.get("query"), args.get("figure_id"), args.get("caption"))
