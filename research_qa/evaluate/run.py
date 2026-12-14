@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from ..config import ARMS, MODES, canon_combo, canon_mode, combo_key, settings
@@ -102,9 +104,10 @@ def _error_row(q: dict, arm: str, mode: str, err: Exception) -> dict:
 
 def run(arms: list[str], modes: list[str], ids=None, types=None, limit: int | None = None, resume: bool = False,
         run_name: str | None = None, store: Store | None = None, ask_fn=None, judge_fn=None, use_tools: bool = True,
-        progress=print, redo: bool = False, distractor_docs: list[str] | None = None) -> str:
+        progress=print, redo: bool = False, distractor_docs: list[str] | None = None, workers: int = 1) -> str:
     """Returns the run key (eval/<run>). `ask_fn(question, arm, mode)` and `judge_fn(q, text)` can be swapped for
-    tests; by default they are the agentic/single-pass pipeline and the Azure OpenAI judge."""
+    tests; by default they are the agentic/single-pass pipeline and the Azure OpenAI judge. `workers` > 1 answers
+    that many questions at once."""
     for a in arms:
         if a not in ARMS:
             raise ValueError(f"unknown arm {a!r}; choose from {list(ARMS)}")
@@ -153,7 +156,12 @@ def run(arms: list[str], modes: list[str], ids=None, types=None, limit: int | No
     buffer: list[str] = []
     if resume and store.exists(rows_key):
         buffer = [l for l in store.text(rows_key).splitlines() if l.strip()]
-    for n, (q, arm, mode) in enumerate(todo, 1):
+    lock = threading.Lock()
+    finished = 0
+
+    def one(task) -> None:
+        nonlocal finished
+        q, arm, mode = task
         items = evidence_items(q)
         t0 = time.perf_counter()
         try:
@@ -164,12 +172,21 @@ def run(arms: list[str], modes: list[str], ids=None, types=None, limit: int | No
         except Exception as e:  # noqa: BLE001 - keep going; the row records the failure
             log.warning("%s %s/%s failed: %s", q["id"], arm, mode, e)
             row = _error_row(q, arm, mode, e)
-        buffer.append(json.dumps(row, ensure_ascii=False))
-        store.put(rows_key, "\n".join(buffer) + "\n", "application/x-ndjson")  # written after every row
-        if progress:
-            progress(f"[{n}/{len(todo)}] {q['id']:9} {combo_key(arm, mode):22} evidence={row['evidence_hits']:5} "
-                     f"{row['verdict']:9} {row['total_s']:5.1f}s {row['total_tokens']:>6} tok"
-                     + (f"  vision x{row['images']}" if row["images"] else ""))
+        with lock:  # one writer: rows land in completion order, the file is rewritten after every row
+            buffer.append(json.dumps(row, ensure_ascii=False))
+            store.put(rows_key, "\n".join(buffer) + "\n", "application/x-ndjson")
+            finished += 1
+            if progress:
+                progress(f"[{finished}/{len(todo)}] {q['id']:9} {combo_key(arm, mode):22} "
+                         f"evidence={row['evidence_hits']:5} {row['verdict']:9} {row['total_s']:5.1f}s "
+                         f"{row['total_tokens']:>6} tok" + (f"  vision x{row['images']}" if row["images"] else ""))
+
+    if workers <= 1:
+        for task in todo:
+            one(task)
+    else:  # questions are independent; each gets a fresh conversation
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(one, todo))
     rows = _rows(store, rows_key)
     summary = report_mod.summarise(rows, arms, modes)
     summary["run"] = run_name

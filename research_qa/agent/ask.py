@@ -36,7 +36,7 @@ def ask(question: str, arm: str, mode: str = "agentic", use_tools: bool = True, 
         return ask_single_pass(question, arm, max_docs, principals=principals, on_token=on_token)
     from .foundry import Chat
 
-    return (chat or Chat(arm)).ask(question, use_tools=use_tools)
+    return (chat or Chat(arm, principals=principals)).ask(question, use_tools=use_tools)
 
 
 def run_parallel(tasks: dict[str, Callable[[], Answer]],

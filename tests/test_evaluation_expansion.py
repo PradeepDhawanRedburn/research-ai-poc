@@ -27,3 +27,27 @@ def test_distractor_documents_and_corpus_size_are_recorded(tmp_path):
 	config = store.json(f"{key}/config.json")
 	assert config["distractor_docs"] == ["NOQ"] and config["corpus_size"] == 1
 
+
+
+def test_parallel_workers_record_every_question_once(tmp_path):
+	import threading
+	import time
+
+	store = LocalStore(tmp_path / "store")
+	busy, peak, lock = [0], [0], threading.Lock()
+
+	def ask(q, arm, mode):
+		with lock:
+			busy[0] += 1
+			peak[0] = max(peak[0], busy[0])
+		time.sleep(0.05)
+		with lock:
+			busy[0] -= 1
+		return Answer(arm=arm, mode=mode, question=q, text="x")
+
+	ids = ["MM04-01", "MM04-02", "MM04-03", "MM04-04", "MM04-05", "MM04-06"]
+	key = run(["markdown-plus"], ["agentic", "single-pass"], ids=ids, run_name="par", store=store, ask_fn=ask,
+			  judge_fn=lambda q, text: {"verdict": "correct", "reason": "test"}, progress=None, workers=4)
+	rows = [json.loads(l) for l in store.text(f"{key}/rows.jsonl").splitlines() if l.strip()]
+	assert sorted((r["id"], r["mode"]) for r in rows) == sorted((i, m) for i in ids for m in ("agentic", "single-pass"))
+	assert peak[0] > 1 and store.json(f"{key}/summary.json")["questions"] == 6

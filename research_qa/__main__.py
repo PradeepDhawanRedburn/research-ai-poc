@@ -2,7 +2,7 @@
 
   upload <files...>        copy local .docx files into raw/ in the store
   ingest                   Word -> Markdown+, assets, facts, chunks, manifest (from raw/ in the store)
-  index                    build the Markdown+ search index and push the chunks
+  index                    build the Markdown+ search index and push the chunks; load the graph (GRAPH_BACKEND)
   knowledge                knowledge sources and bases (Blob for Word, index for Markdown+)
   agents                   Foundry connections and agents, one per arm
   up                       knowledge + agents for every arm
@@ -120,20 +120,50 @@ LC = settings.retrieval_backend == "langchain"
 LC_SKIP = "not used with RETRIEVAL_BACKEND=langchain; run `index` (Chroma collections are built from the store)"
 
 
+def _graph_line(stats: dict) -> str:
+    nodes = ", ".join(f"{v} {k}" for k, v in stats.get("nodes", {}).items())
+    rels = ", ".join(f"{v} {k}" for k, v in stats.get("rels", {}).items())
+    return f"{len(stats.get('docs', []))} reports; nodes: {nodes or 'none'}; links: {rels or 'none'}"
+
+
 def cmd_index(args) -> int:
     store = open_store()
-    if LC:
-        from .lc.index import build
+    if not getattr(args, "graph_only", False):
+        if LC:
+            from .lc.index import build
 
-        for arm in _arms(getattr(args, "arm", None)):
-            n = _azure("index", build, arm, store, args.doc or None, reset=args.reset)
-            print(f"[{arm}] {n} chunks in Chroma collection research-{arm} ({settings.chroma_dir})")
+            for arm in _arms(getattr(args, "arm", None)):
+                n = _azure("index", build, arm, store, args.doc or None, reset=args.reset)
+                print(f"[{arm}] {n} chunks in Chroma collection research-{arm} ({settings.chroma_dir})")
+        else:
+            from .search.index import create_index, push
+
+            _azure("index", create_index, reset=args.reset)
+            n = _azure("index", push, store, args.doc or None)
+            print(f"{n} chunks in index {settings.names('markdown-plus').index}")
+    from .graph import load, open_graph
+
+    if not settings.graph_on:
+        if getattr(args, "graph_only", False):
+            print("GRAPH_BACKEND=none: no graph to load")
         return 0
-    from .search.index import create_index, push
+    if settings.graph_backend == "memory":  # nothing to fill: each process builds its own graph on first use
+        from .graph.memory import MemoryGraph
 
-    _azure("index", create_index, reset=args.reset)
-    n = _azure("index", push, store, args.doc or None)
-    print(f"{n} chunks in index {settings.names('markdown-plus').index}")
+        g = MemoryGraph()
+    else:
+        g = _azure("graph", open_graph)
+    res = _azure("graph", load, store, g, args.doc or None, reset=args.reset)
+    print(f"[graph] {settings.graph_backend}: {res['loaded']} report(s) "
+          + ("checked" if g.name == "memory" else "loaded")
+          + (f" ({len(res['backfilled'])} fragment(s) built from the store)" if res["backfilled"] else "")
+          + f"; {_graph_line(res['stats'])}")
+    if g.name == "memory":
+        print("  GRAPH_BACKEND=memory keeps no graph between runs: each process (app, ask, eval) builds it from "
+              "graph/ in the store on first use. This run wrote the missing fragments and edition warnings.")
+    for d, ws in res["warnings"].items():
+        for w in ws:
+            print(f"  WARNING {d}: {w}")
     return 0
 
 
@@ -203,7 +233,8 @@ def cmd_eval(args) -> int:
     key = _azure("eval", run, _arms(args.arm), _modes(args.mode), ids=args.ids.split(",") if args.ids else None,
                  types=args.types.split(",") if args.types else None, limit=args.limit, resume=args.resume,
                  run_name=args.run, store=store, use_tools=not args.no_tools, redo=args.redo,
-                 distractor_docs=args.distractor_docs.split(",") if args.distractor_docs else None)
+                 distractor_docs=args.distractor_docs.split(",") if args.distractor_docs else None,
+                 workers=args.workers)
     print(f"\nrun written to {key}/ (rows.jsonl, summary.json, report.md) in {store.describe()}")
     print(store.text(f"{key}/report.md").split("## By question type")[0])
     return 0
@@ -221,7 +252,8 @@ def cmd_reconcile(args) -> int:
     for d, r in res.items():
         verb = "would remove" if args.dry_run else "removed"
         print(f"[{d}] {verb} {len(r['keys'])} store objects" + (" and the manifest entry" if r["manifest"] else "")
-              + ("" if args.dry_run else f"; index: {r['index']}"))
+              + ("" if args.dry_run else f"; index: {r['index']}")
+              + (f"; graph: {r['graph']}" if r.get("graph") is not None else ""))
     return 0
 
 
@@ -298,6 +330,27 @@ def cmd_word_sync(args) -> int:
     return 0
 
 
+def _status_graph(store, docs: list[str]) -> None:
+    print(f"\nGraph: {settings.graph_backend}")
+    if not settings.graph_on:
+        return
+    from .graph import open_graph
+
+    try:
+        s = open_graph().stats()
+    except Exception as e:  # noqa: BLE001
+        print(f"  not available ({type(e).__name__}: {str(e)[:160]})")
+        return
+    print(f"  {_graph_line(s)}" + (f"; updated {s['updated_at']}" if s.get("updated_at") else ""))
+    missing = sorted(set(docs) - set(s.get("docs", [])))
+    extra = sorted(set(s.get("docs", [])) - set(docs))
+    if missing:
+        print(f"  WARNING: {len(missing)} report(s) in the store are not in the graph ({', '.join(missing)}); "
+              f"run `index --graph-only`")
+    if extra:
+        print(f"  WARNING: the graph holds report(s) no longer in the store ({', '.join(extra)}); run `reconcile`")
+
+
 def cmd_status(args) -> int:
     store = open_store()
     print(f"Store: {store.describe()}")
@@ -315,6 +368,7 @@ def cmd_status(args) -> int:
         print(f"  {d}: " + ", ".join(parts))
     runs = sorted({k.split('/')[1] for k in store.keys('eval/') if k.count('/') >= 2}, reverse=True)
     print(f"  evaluation runs: {len(runs)}" + (f" (latest {runs[0]})" if runs else ""))
+    _status_graph(store, docs)
 
     if LC:
         print(f"\nRetrieval engine: langchain (Chroma at {settings.chroma_dir}, embeddings {settings.embedding_deployment}, "
@@ -430,6 +484,8 @@ def main(argv=None) -> int:
     p.add_argument("--reset", action="store_true", help="remove every document first")
     p.add_argument("--doc", nargs="*")
     p.add_argument("--arm", help="langchain engine only: comma-separated arms; default all")
+    p.add_argument("--graph-only", action="store_true",
+                   help="load only the graph (GRAPH_BACKEND) from graph/ in the store; skip the search index")
     p.set_defaults(fn=cmd_index)
 
     for name, fn, help_ in (("knowledge", cmd_knowledge, "knowledge sources and bases"),
@@ -460,6 +516,7 @@ def main(argv=None) -> int:
     p.add_argument("--run", help="run name (default: UTC timestamp)")
     p.add_argument("--no-tools", action="store_true")
     p.add_argument("--distractor-docs", help="comma-separated indexed report ids included as retrieval noise, no questions")
+    p.add_argument("--workers", type=_positive_int, default=1, help="questions answered at once (default 1)")
     p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("reconcile", help="remove everything left behind by documents deleted from raw/ (store and engine)")

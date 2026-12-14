@@ -6,6 +6,7 @@ The Word arm has neither: its data does not exist there, which is the point of t
 from __future__ import annotations
 
 import base64
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -44,7 +45,7 @@ FACTS_PARAMETERS = {
         "figure_id": {"type": ["string", "null"], "description": "stable figure id, preferred for repeated labels"},
         "caption": {"type": ["string", "null"], "description": "caption text to disambiguate a printed figure label"},
     },
-    "required": ["doc_id", "figure", "series", "x", "query"],
+    "required": ["doc_id", "figure", "series", "x", "query", "figure_id", "caption"],
     "additionalProperties": False,
 }
 
@@ -170,7 +171,7 @@ FIGURE_PARAMETERS = {
         "doc_id": {"type": ["string", "null"], "description": "report id when resolving a printed label"},
         "question": {"type": "string", "description": "precise question about the picture, in the user's own words"},
     },
-    "required": ["question"],
+    "required": ["chunk_id", "figure_id", "figure", "caption", "doc_id", "question"],
     "additionalProperties": False,
 }
 
@@ -236,6 +237,180 @@ def _resolve_figure_chunk(store: Store, chunk_id: str, figure_id: str, figure: s
         if len({chunk.get("figure_id") or chunk.get("id") for chunk in same_label}) > 1:
             resolution = f"Printed label {figure!r} was ambiguous; caption resolved to {candidates[0].get('figure_id')}."
     return candidates[0], resolution
+
+
+# ----------------------------------------------------------------------------- explore_graph (corpus graph)
+
+GRAPH_TOOL = "explore_graph"
+GRAPH_DESCRIPTION = (
+    "The catalogue of research reports and the links between them, read from the corpus graph: for each report its "
+    "title, publication date, analysts, companies covered with rating and target price, sectors, and its edition in "
+    "a recurring series (edition n of N, the latest, previous and next), plus the same chart in other editions even "
+    "when its figure number changed. Call it with entity and doc_id both null for the whole catalogue. Use it "
+    "before searching whenever the question is about the reports themselves (which reports exist, how many, who "
+    "wrote them, which is rated Buy or Sell, target prices, which edition is the latest or previous) or compares "
+    "editions or names an analyst, company, ticker or sector across reports; then call the search tool with the "
+    "doc_id values it returns. The catalogue comes back as a numbered passage you can cite. Returns only reports "
+    "the user may see."
+)
+GRAPH_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "entity": {"type": ["string", "null"],
+                   "description": "analyst name, company name or ticker, sector, series name (e.g. 'The Money Map'), "
+                                  "or a figure caption; null when doc_id is given"},
+        "relation": {"type": ["string", "null"],
+                     "enum": ["reports", "editions", "same_figure", "analysts", "companies", "sectors", None],
+                     "description": "what to return; null returns everything linked"},
+        "doc_id": {"type": ["string", "null"], "description": "start from this report, e.g. RA01734"},
+    },
+    "required": ["entity", "relation", "doc_id"],
+    "additionalProperties": False,
+}
+GRAPH_INSTRUCTION = ("Reports and links between them: when the question is about the reports themselves (which "
+                     "exist, how many, authors, ratings, target prices, the latest or previous edition) or compares "
+                     "editions or names an analyst, company, ticker or sector across reports, call explore_graph "
+                     "first. Answer metadata questions from its catalogue passage and cite it; for content, search "
+                     "each report it returns by doc_id. 'Latest' and 'previous' edition mean what the catalogue says, "
+                     "not the order passages arrive in.")
+
+
+def graph_step(args: dict, result: dict, seconds: float = 0.0):
+    """The answer's record of one explore_graph call: matched entities and the reports / figure links returned."""
+    from ..schema import Step
+
+    items = [f"{r['doc_id']} {r.get('title', '')} ({r.get('reason', '')})".strip() for r in result.get("reports", [])]
+    items += [" ↔ ".join(f"{l['doc_id']} {l['label']}" for l in c["links"]) + f": {c['caption']}"
+              for c in result.get("same_figure", [])]
+    shown = ", ".join(f"{k}={v}" for k, v in args.items() if v) or "no filter"
+    matched = ", ".join(f"{m['label']} {m['name']}" for m in result.get("matched", []))
+    return Step("graph", f"explore_graph({shown}): {len(result.get('reports', []))} reports",
+                (f"Matched: {matched}. " if matched else "") + (result.get("note") or ""), items=items, seconds=seconds)
+
+
+CATALOGUE_ID = "graph:catalogue"
+
+
+def catalogue_passage(cards: list[dict], total: int, rank: int):
+    """The graph's report catalogue as a passage the model can cite. No source file: it is not a report chunk."""
+    from ..graph.query import render_catalogue
+    from ..schema import Passage
+
+    return Passage(rank=rank, id=CATALOGUE_ID, doc_id="graph", source_file="", kind="graph",
+                   heading="Report catalogue (knowledge graph)", text=render_catalogue(cards, total))
+
+
+def graph_tool_output(ans, res: dict) -> str:
+    """explore_graph result for the agent. The report cards also become a citable passage of the answer (one per
+    answer, refreshed by later calls), and the output tells the agent its number."""
+    cards = res.pop("catalogue", None) or []
+    total = res.pop("total_reports", len(cards))
+    if cards:
+        old = next((p for p in ans.passages if p.id == CATALOGUE_ID), None)
+        p = catalogue_passage(cards, total, old.rank if old else len(ans.passages) + 1)
+        if old:
+            ans.passages[ans.passages.index(old)] = p
+        else:
+            ans.passages.append(p)
+        res["catalogue_passage"] = f"[{p.rank}] {p.text}"
+    return json.dumps(res, ensure_ascii=False)
+
+
+def chunk_passage(c: dict, rank: int):
+    """A stored chunk (chunks/<doc>.jsonl row) as an answer passage."""
+    from ..schema import Passage
+
+    return Passage(rank=rank, id=str(c.get("id", "")), doc_id=str(c.get("doc_id", "")),
+                   source_file=str(c.get("source_file") or f"{c.get('doc_id', '')}.docx"), kind=str(c.get("kind", "")),
+                   heading=str(c.get("caption") or c.get("section") or ""), text=str(c.get("text", "")),
+                   assets=list(c.get("assets") or []), title=str(c.get("title", "")), date=str(c.get("date", "")),
+                   figure_id=str(c.get("figure_id", "")), figure_label=str(c.get("figure_label") or c.get("figure") or ""))
+
+
+def graph_expand(graph, store: Store, question: str, passages: list, principals, fetch_doc,
+                 max_total: int, per_doc: int) -> tuple[list, object, str]:
+    """Single-pass mode, both engines: passages from reports the question links to through the graph.
+
+    `fetch_doc(doc_id, k)` is the engine's own retrieval restricted to one report. Returns (new passages ranked
+    after `passages`, a Step or None, an error string or ""; a report whose retrieval fails is named in the
+    error and skipped). Reports already among `passages` are not searched
+    again; the same figure in another edition is taken straight from the store by chunk id."""
+    from ..graph import query
+
+    t0 = time.perf_counter()
+    exp = query.expand(graph, question, principals, figure_ids=[p.figure_id for p in passages if p.figure_id])
+    if exp.skipped:
+        return [], None, f"graph skipped: {exp.skipped}"
+    if exp.empty:
+        return [], None, ""
+    have_docs, have_ids = {p.doc_id for p in passages}, {p.id for p in passages}
+    new, items, errors = [], [], []
+    for r in exp.reports:
+        if r["doc_id"] in have_docs:
+            items.append(f"{r['doc_id']} {r['title']} ({r['reason']}): already retrieved")
+            continue
+        try:  # one report's retrieval failing costs that report, not the catalogue and the other reports
+            found = fetch_doc(r["doc_id"], per_doc)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"graph: retrieval in {r['doc_id']} failed: {type(e).__name__}: {str(e)[:160]}")
+            items.append(f"{r['doc_id']} {r['title']} ({r['reason']}): retrieval failed")
+            continue
+        got = [p for p in found if p.id not in have_ids][:per_doc]
+        got = got[:max(0, max_total - len(new))]
+        have_ids |= {p.id for p in got}
+        new += got
+        items.append(f"{r['doc_id']} {r['title']} ({r['reason']}): {len(got)} passages")
+    chunks_by_doc: dict[str, dict] = {}
+    for s in exp.same_figure:
+        if len(new) >= max_total or not s["passages"]:
+            continue
+        if s["doc_id"] not in chunks_by_doc:  # read each report's chunks once
+            chunks_by_doc[s["doc_id"]] = {c["id"]: c for c in store_chunks(store, s["doc_id"])}
+        rows = chunks_by_doc[s["doc_id"]]
+        c = rows.get(s["passages"][0])
+        if c is not None and c["id"] not in have_ids:
+            have_ids.add(c["id"])
+            new.append(chunk_passage(c, 0))
+            items.append(f"{s['doc_id']} {s['label']}: {s['caption']} ({s['reason']})")
+    n_linked = len(new)
+    if exp.catalogue:  # the reports themselves: authors, ratings, editions; one citable passage
+        new.insert(0, catalogue_passage(exp.catalogue, exp.total_reports, 0))
+        items.insert(0, f"report catalogue: {len(exp.catalogue)} of {exp.total_reports} reports")
+    for i, p in enumerate(new, len(passages) + 1):
+        p.rank = i
+    from ..schema import Step
+
+    matched = ", ".join(f"{m['label']} {m['name']}" for m in exp.matched)
+    step = Step("graph", f"Graph: {n_linked} passages from linked reports"
+                + (", report catalogue" if exp.catalogue else ""),
+                (f"The question names {matched}; the graph links it to the reports below." if matched
+                 else "The question is about the reports themselves; the graph lists them."), items=items,
+                seconds=time.perf_counter() - t0)
+    return new, step, "; ".join(errors)
+
+
+def expand_answer(ans, question: str, principals, fetch_doc, max_total: int, per_doc: int) -> None:
+    """Single-pass mode, both engines: add graph-linked passages to `ans` (Markdown+ only; the caller checks the
+    arm). Off -> nothing; unreachable or failing graph -> `graph skipped: ...` in errors, the answer goes on."""
+    from ..graph import graph_or_error
+    from ..storage import open_store
+
+    g, err = graph_or_error()
+    if g is None:
+        if err:
+            ans.errors.append(err)
+        return
+    t0 = time.perf_counter()
+    try:
+        new, step, err = graph_expand(g, open_store(), question, ans.passages, principals, fetch_doc, max_total, per_doc)
+    except Exception as e:  # noqa: BLE001 - the answer goes on without the graph
+        new, step, err = [], None, f"graph skipped: {type(e).__name__}: {str(e)[:200]}"
+    ans.passages.extend(new)
+    if step is not None:
+        ans.steps.append(step)
+    if err:
+        ans.errors.append(err)
+    ans.retrieval_s += time.perf_counter() - t0
 
 
 PICTURES_NOTE = ("Pictures attached to this message are the originals behind the figure passages named next to them. "

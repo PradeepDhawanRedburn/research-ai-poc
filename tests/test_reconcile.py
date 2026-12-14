@@ -74,6 +74,32 @@ def test_engine_failure_is_reported_not_raised(tmp_path):
     assert "search service unreachable" in res["GONE"]["index"] and not store.exists("chunks/GONE.jsonl")
 
 
+def test_reconcile_removes_the_report_from_the_graph(tmp_path):
+    from research_qa import graph as graph_pkg
+    from research_qa.graph.load import load
+    from research_qa.graph.memory import MemoryGraph
+    from research_qa.storage import graph_key
+
+    from .test_graph_build import money_map
+
+    store = LocalStore(tmp_path / "s")
+    for doc, title, date, label, fid in (("APR", "The Money Map April 2025", "2025-04-30", "Fig 18", "APR:17:aa"),
+                                         ("JUL", "The Money Map July 2025", "2025-07-23", "Fig 14", "JUL:14:aa")):
+        seed(store, doc, raw=b"x" if doc == "APR" else None)
+        store.put_json(graph_key(doc), money_map(doc, title, date, label, fid))
+    g = MemoryGraph()
+    load(store, g)
+    assert g.stats()["rels"]["NEXT_EDITION"] == 1
+    graph_pkg.set_graph(g)
+    try:
+        res = reconcile.reconcile(store, delete_index=lambda d: 0)
+    finally:
+        graph_pkg.reset_graph()
+    assert set(res) == {"JUL"} and res["JUL"]["graph"] > 0 and not store.exists(graph_key("JUL"))
+    s = g.stats()
+    assert s["docs"] == ["APR"] and s["nodes"]["Analyst"] == 1 and "NEXT_EDITION" not in s["rels"]
+
+
 class FakeVS:
     def __init__(self):
         self.rows = {"D1-00000": "D1", "D1-00001": "D1", "D2-00000": "D2"}

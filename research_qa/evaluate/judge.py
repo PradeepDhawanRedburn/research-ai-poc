@@ -6,6 +6,7 @@ system's answer. JUDGE_DEPLOYMENT should be a different (and ideally stronger) d
 from __future__ import annotations
 
 import json
+import re
 
 from ..config import settings
 
@@ -53,20 +54,33 @@ def openai_client():
     return AzureOpenAI(**kw)
 
 
+JUDGE_MAX_TOKENS = 4000   # reasoning models spend completion tokens on reasoning first; 400 left some replies empty
+JUDGE_ATTEMPTS = 3
+REASONING_RE = re.compile(r"^(?:gpt-5|o\d)", re.I)   # gpt-5*, o1, o3, o4-mini ...; not any name starting with 'o'
+
+
 def judge_with_openai(client, deployment: str, q: dict, got: str) -> dict:
-    kw = {} if deployment.startswith(("gpt-5", "o")) else {"temperature": 0}  # reasoning models take no temperature
-    resp = client.chat.completions.create(
-        model=deployment,
-        messages=[{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": judge_user_text(q, got)}],
-        response_format={"type": "json_schema",
-                         "json_schema": {"name": "verdict", "schema": VERDICT_SCHEMA, "strict": True}},
-        max_completion_tokens=400, **kw,
-    )
-    try:
-        v = json.loads(resp.choices[0].message.content or "{}")
-    except ValueError:
-        v = {}
-    return {"verdict": v.get("verdict", "incorrect"), "reason": v.get("reason", "judge returned no verdict")}
+    """One verdict. An empty or unparsable reply is asked again (it used to count as 'incorrect', which put a few
+    percent of random wrong verdicts into every run); after JUDGE_ATTEMPTS it still counts as incorrect, with the
+    reason saying so."""
+    kw = {} if REASONING_RE.match(deployment) else {"temperature": 0}  # reasoning models take no temperature
+    for _ in range(JUDGE_ATTEMPTS):
+        resp = client.chat.completions.create(
+            model=deployment,
+            messages=[{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": judge_user_text(q, got)}],
+            response_format={"type": "json_schema",
+                             "json_schema": {"name": "verdict", "schema": VERDICT_SCHEMA, "strict": True}},
+            max_completion_tokens=JUDGE_MAX_TOKENS, **kw,
+        )
+        try:
+            v = json.loads(resp.choices[0].message.content or "{}")
+        except ValueError:
+            v = {}
+        if not isinstance(v, dict):  # valid JSON but not an object ('null', a list): no verdict, ask again
+            v = {}
+        if v.get("verdict"):
+            return {"verdict": v["verdict"], "reason": v.get("reason", "")}
+    return {"verdict": "incorrect", "reason": "judge returned no verdict"}
 
 
 def default_judge():

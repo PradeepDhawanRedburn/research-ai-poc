@@ -35,6 +35,11 @@ langchain = [
     "langchain-core>=1.0",
     "langchain-openai>=1.0",
 ]
+
+# GRAPH_BACKEND=neo4j: the corpus graph in Neo4j (GRAPH_BACKEND=memory needs nothing extra)
+graph = [
+    "neo4j>=6,<7",
+]
 dev = [
     "pytest>=8",
     "python-docx>=1.2",

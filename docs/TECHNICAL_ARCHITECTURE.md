@@ -70,6 +70,7 @@ flowchart TB
   facts/<doc>.json             chart series, matrix cells, picture facts
   chunks/<doc>.jsonl           retrieval chunks with context header
   descriptions/<sha>.json      vision output cache (per picture and prompt version)
+  graph/<doc>.json             graph fragment: metadata, analysts, companies, sectors, figures, passage ids
   manifest.json                per report: counts, timings, warnings
   acl.json                     optional access list
   eval/<run>/rows.jsonl, report.md, summary.json, baseline-k<k>.md
@@ -144,6 +145,35 @@ flowchart LR
   recorded in every evaluation run.
 - The Word arm is the stock MarkItDown conversion (no plugin, no vision, no facts). Size is not a limit.
 - One locked Chroma client per process (client construction is not thread-safe and the UI asks arms in parallel).
+
+### 6.3 Graph (both engines, optional)
+
+`GRAPH_BACKEND=none|memory|neo4j` (default `none`). `research_qa/graph/`, design in
+[specs/001-add-graph-database](../specs/001-add-graph-database/).
+
+- **Content.** Built only from what ingest already extracts, with no model calls:
+  - nodes: reports, edition series, analysts (keyed by e-mail), companies (by ticker), sectors, figures and passages;
+  - links: `AUTHORED_BY`, `COVERS` (rating and target), `IN_SECTOR`, `IN_SERIES`, `NEXT_EDITION`, and
+    `SAME_FIGURE_AS` for the same chart in consecutive editions even when its number changed.
+- **Derived.** Ingest writes `graph/<doc>.json`. `index` loads the fragments and recomputes series, editions and
+  same-figure links over all of them (`--reset` rebuilds, `--graph-only` skips the search index). Reports ingested
+  before fragments existed get one built from the store. `reconcile` removes a deleted report, and `status` compares
+  the graph with the store.
+- **Answering (Markdown+ only).**
+  - Single-pass: the question is matched against series, analysts, companies/tickers and sectors. Reports it links to
+    that retrieval missed are searched by `doc_id` (at most `GRAPH_EXPAND_PER_DOC` passages each, `GRAPH_EXPAND_MAX`
+    in total). When a series is named, the same figure in the other edition is added by chunk id.
+  - Agentic: an `explore_graph` tool on both engines. On the azure engine, re-run `agents` after changing
+    `GRAPH_BACKEND`.
+  - A `graph` step records the followed links.
+- **Access and failure.** Reports hidden by `acl.json` never appear in graph results. An unreachable backend adds
+  `graph skipped: ...` to the answer's errors, and the answer continues without the graph.
+- **Backends.**
+  - `memory` loads itself from the store on first use.
+  - `neo4j` is any Neo4j 5+ server; locally use the `docker run` line in `.env.example`. Nodes carry the label
+    `GraphNode`, and only those nodes are touched.
+- **Evaluation.** The setting is recorded in every evaluation run (`graph`, `graph_expand_*`), so runs with and
+  without the graph compare on the Scorecard page.
 
 ## 7. Answering flows
 
@@ -258,7 +288,7 @@ flowchart LR
 |---|---|
 | `upload <files>` | copy .docx into `raw/` |
 | `ingest [--doc] [--vision] [--force] [--publish-container] [--publish-dry-run]` | Word to Markdown+, assets, facts, chunks, manifest; optionally publish root Markdown plus per-report canonical, metadata, facts, chunks, manifest, and assets to an existing container |
-| `index [--reset] [--doc] [--arm]` | azure: push Markdown+ index; langchain: build Chroma |
+| `index [--reset] [--doc] [--arm] [--graph-only]` | azure: push Markdown+ index; langchain: build Chroma; then load the graph when `GRAPH_BACKEND` is set |
 | `knowledge`, `agents`, `up`, `word-sync`, `down` | azure engine objects (sources, bases, agents, Word ingestion, teardown) |
 | `ask "<q>" --arm --mode [--no-tools]` | one question |
 | `eval --arm --mode --run [...] [--distractor-docs ids]` | score the golden set and record corpus configuration |
@@ -279,6 +309,7 @@ flowchart LR
 | Store | `STORAGE_ACCOUNT_URL`, `STORAGE_CONTAINER`, `STORAGE_RESOURCE_ID`, or `STORE_LOCAL_DIR` |
 | Models | `AZURE_OPENAI_ENDPOINT`, `ANSWER_MODEL` (default gpt-5-mini), `AGENT_REASONING_EFFORT`, `VISION_DEPLOYMENT`, `JUDGE_DEPLOYMENT`, `AZURE_EMBEDDING_*` (text-embedding-3-large, 3072 dims) |
 | Engine | `RETRIEVAL_BACKEND`, `CHROMA_DIR`, `RETRIEVAL_FIGURE_BOOST`, `RETRIEVAL_METADATA_CONTEXT`, `RERANKER` + `RERANK_*`, `SINGLE_PASS_IMAGES(_MAX)`, `STREAM_SINGLE_PASS` |
+| Graph | `GRAPH_BACKEND` (`none`/`memory`/`neo4j`), `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`, `NEO4J_DATABASE`, `GRAPH_EXPAND_MAX`, `GRAPH_EXPAND_PER_DOC` |
 | Security | `PRINCIPALS`, `AZURE_OPENAI_API_KEY` (optional; Entra ID otherwise) |
 
 Corporate TLS inspection: `native-tls = true` under `[tool.uv]`; `truststore` is injected at runtime.

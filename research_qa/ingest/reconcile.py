@@ -11,17 +11,18 @@ from pathlib import PurePosixPath
 from typing import Callable
 
 from ..config import ARMS, settings
-from ..storage import ASSETS, CHUNKS, FACTS, MANIFEST, MARKDOWN, Store
+from ..storage import ASSETS, CHUNKS, FACTS, GRAPH, MANIFEST, MARKDOWN, Store
 
 STOCK = "markdown-stock"
-PER_DOC_FILES = (f"{MARKDOWN}/{{d}}.md", f"{STOCK}/{{d}}.md", f"{FACTS}/{{d}}.json", f"{CHUNKS}/{{d}}.jsonl")
+PER_DOC_FILES = (f"{MARKDOWN}/{{d}}.md", f"{STOCK}/{{d}}.md", f"{FACTS}/{{d}}.json", f"{CHUNKS}/{{d}}.jsonl",
+                 f"{GRAPH}/{{d}}.json")
 PER_DOC_PREFIXES = (f"{ASSETS}/{{d}}/",)
 
 
 def known_docs(store: Store) -> set[str]:
     """Every doc id that has derived data anywhere in the store."""
     ids: set[str] = set()
-    for prefix, suffix in ((MARKDOWN, ".md"), (STOCK, ".md"), (FACTS, ".json"), (CHUNKS, ".jsonl")):
+    for prefix, suffix in ((MARKDOWN, ".md"), (STOCK, ".md"), (FACTS, ".json"), (CHUNKS, ".jsonl"), (GRAPH, ".json")):
         ids.update(PurePosixPath(k).stem for k in store.keys(f"{prefix}/", suffix))
     ids.update(k[len(ASSETS) + 1:].split("/", 1)[0] for k in store.keys(f"{ASSETS}/") if k.count("/") >= 2)
     ids.update((store.json(MANIFEST, {}) if store.exists(MANIFEST) else {}).keys())
@@ -42,6 +43,18 @@ def engine_deleter() -> Callable[[str], int]:
     from ..search.index import delete_doc as azure_delete
 
     return azure_delete
+
+
+def _graph_delete(store: Store, doc_id: str):
+    """Remove the report from the graph backend (GRAPH_BACKEND); None when the graph is off, an error string when
+    it fails (the store is already clean; `index --reset` rebuilds the graph from it)."""
+    from ..graph import delete_doc, open_graph
+
+    try:
+        g = open_graph()
+        return None if g is None else delete_doc(store, g, doc_id)
+    except Exception as e:  # noqa: BLE001
+        return f"{type(e).__name__}: {str(e)[:200]}"
 
 
 def reconcile(store: Store, delete_index: Callable[[str], int] | None = None, dry_run: bool = False) -> dict:
@@ -65,5 +78,6 @@ def reconcile(store: Store, delete_index: Callable[[str], int] | None = None, dr
                 rec["index"] = deleter(d)
             except Exception as e:  # noqa: BLE001 - the store is clean; the engine failure is reported
                 rec["index"] = f"{type(e).__name__}: {str(e)[:200]}"
+            rec["graph"] = _graph_delete(store, d)
         out[d] = rec
     return out
